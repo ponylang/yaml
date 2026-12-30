@@ -3,6 +3,7 @@ use c = "collections"
 class _Reader
   let _s: String
   var _p: USize = 0
+  var _checked: USize = 0
   var _origin: USize = 0
   var _reason: String = "Invalid YAML"
   let _positions: c.MapIs[YamlNode, USize] = _positions.create()
@@ -48,18 +49,40 @@ class _Reader
     end
     YamlError(_reason, line, _col() + 1)
 
+  fun ref input_error(reason: String): YamlError =>
+    // Only the parser can distinguish a later document mark from quoted
+    // U+FEFF. Inspect the valid prefix only for this ambiguous case.
+    _p = _s.size()
+    let start = _p - _col()
+    if _s.at("\uFEFF", start.isize()) then
+      _p = 0
+      try _stream()? end
+      _p = _s.size()
+    end
+    _reason = reason
+    _location()
+
   fun ref parse(): (Array[YamlDocument] val | YamlError) =>
-    match _Text.invalid(_s, true)
+    match _Text.invalid(_s, _QuotedSource)
     | let i: USize =>
-      _p = i
-      _reason = "Invalid input character"
-      return _location()
+      return _Reader(_s.trim(0, i)).input_error("Invalid input character")
     end
 
     try
-      _stream()?
+      let docs = _stream()?
+      _outside()?
+      docs
     else
       _location()
+    end
+
+  // Quoted scalars admit the wider JSON character set. Check the gaps
+  // between them and document prefixes against YAML's printable set.
+  fun ref _outside() ? =>
+    match _Text.invalid(_s.trim(_checked, _p), _UnquotedSource)
+    | let i: USize =>
+      _p = _checked + i
+      _bad("Invalid input character")?
     end
 
   fun ref _take(): U8 =>
@@ -95,7 +118,7 @@ class _Reader
 
   fun _end(): Bool =>
     (_b() == 0) or _marker('-') or _marker('.') or
-      (_start() and _s.at("\uFEFF---", _p.isize()) and _sep(_b(6)))
+      (_start() and _s.at("\uFEFF", _p.isize()))
 
   fun _indicator(b: U8): Bool => (_b() == b) and _sep(_b(1))
 
@@ -145,18 +168,25 @@ class _Reader
 
   fun ref _stream(): Array[YamlDocument] val ? =>
     let docs = recover iso Array[YamlDocument] end
+    var needs_marker = false
     _skip()
     while _b() != 0 do
-      if _s.at("\uFEFF", _p.isize()) then
+      while _start() and _s.at("\uFEFF", _p.isize()) do
+        _outside()?
         _p = _p + 3
         _origin = _p
+        _checked = _p
         _skip()
-        if _b() == 0 then break end
       end
+      if _b() == 0 then break end
       if _marker('.') then
+        needs_marker = false
         _p = _p + 3
         _finish()?
         continue
+      end
+      if needs_marker and not _marker('-') then
+        _bad("Missing document marker")?
       end
       _directives()?
       let explicit = _marker('-')
@@ -170,6 +200,7 @@ class _Reader
         _bad(e.message)?
       end
       docs.push(doc)
+      needs_marker = true
       if not _end() then _bad("Unexpected content after document")? end
     end
     consume docs
@@ -543,7 +574,7 @@ class _Reader
     until false end
     consume out
 
-  fun ref _hex(width: USize): U32 ? =>
+  fun ref _digits(width: USize): U32 ? =>
     var n: U32 = 0
     var left = width
     while left > 0 do
@@ -553,7 +584,15 @@ class _Reader
       n = (n << 4) + d.u32()
       left = left - 1
     end
-    if (n > 0x10FFFF) or ((n >= 0xD800) and (n <= 0xDFFF)) then
+    n
+
+  fun ref _hex(width: USize): U32 ? =>
+    let n = _digits(width)?
+    if (width == 4) and _Encoding.high(n) and _s.at("\\u", _p.isize()) then
+      _p = _p + 2
+      try return _Encoding.pair(n, _digits(4)?)? end
+    end
+    if not _Encoding.scalar(n) then
       _bad("Invalid Unicode escape")?
     end
     n
@@ -591,6 +630,7 @@ class _Reader
     n
 
   fun ref _quoted(parent: ISize): String ? =>
+    _outside()?
     let quote = _take()
     let out = recover iso String end
     repeat
@@ -619,6 +659,7 @@ class _Reader
         out.push(_take())
       end
     until false end
+    _checked = _p
     consume out
 
   fun ref _literal(parent: ISize): String ? =>

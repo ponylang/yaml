@@ -2,7 +2,8 @@ use "../../yaml"
 
 actor Main
   new create(env: Env) =>
-    match \exhaustive\ Yaml.parse("port: 8080\nname: 'true'\n")
+    let input = "port: 8080\nname: 'true'\n".array()
+    match \exhaustive\ Yaml.parse_bytes(input)
     | let e: YamlError => env.err.print(e.string())
     | let doc: YamlDocument =>
       try

@@ -19,6 +19,10 @@ actor \nodoc\ Main is TestList
     test(_BlockOutput)
     test(_BlockStream)
     test(_EscapedKeys)
+    test(_Characters)
+    test(_Marks)
+    test(_ByteInput)
+    test(_MalformedBytes)
 
 class \nodoc\ iso _Scalars is UnitTest
   fun name(): String => "yaml/core"
@@ -358,3 +362,154 @@ class \nodoc\ iso _EscapedKeys is UnitTest
         h.assert_eq[String]("v", value.text)
       end
     end
+
+class \nodoc\ iso _Characters is UnitTest
+  fun name(): String => "yaml/characters"
+
+  fun apply(h: TestHelper) ? =>
+    for s in ["\x7F"; "\u0086"; "\uFFFE"; "\uFFFF"; "\uFEFF"].values() do
+      for q in ["'"; "\""].values() do
+        let doc = Yaml.parse(q + s + q) as YamlDocument
+        h.assert_eq[String](s, (doc.root as YamlScalar).text)
+        let copy = Yaml.parse(Yaml.emit(doc) as String) as YamlDocument
+        h.assert_eq[String](s, (copy.root as YamlScalar).text)
+      end
+      let outside =
+        [as String: "a" + s; "|\n  x" + s; "'ok' # " + s; "# " + s + "\n'ok'"]
+      for input in outside.values() do
+        h.assert_true((Yaml.parse(input) as YamlError).line > 0)
+      end
+      let bad = YamlDocument(YamlScalar.plain("a", "b" + s))
+      h.assert_true((Yaml.emit(bad) as YamlError).line == 0)
+      h.assert_true((YamlBlock.emit(bad) as YamlError).line == 0)
+    end
+    let error_at = Yaml.parse("\uFEFFa\x01") as YamlError
+    h.assert_eq[USize](2, error_at.column)
+    let last = Yaml.parse("\"\\uDBFF\\uDFFF\"") as YamlDocument
+    h.assert_eq[String]("\U10FFFF", (last.root as YamlScalar).text)
+    let emoji = Yaml.parse("\"\\uD83D\\uDE00\"") as YamlDocument
+    h.assert_eq[String]("😀", (emoji.root as YamlScalar).text)
+    let invalid =
+      [
+        "\\uDC00"; "\\uD800\\u0000"; "\\uD800\\uD800"; "\\U0000D800\\uDC00"
+        "\\uD800\\uE000"
+        "\\U00110000"; "\x1F"; "\x00"
+        String.from_array([0xC0; 0xAF])
+        String.from_array([0xED; 0xA0; 0x80])
+      ]
+    for bad in invalid.values() do
+      h.assert_true((Yaml.parse("\"" + bad + "\"") as YamlError).line > 0)
+    end
+    let empty = Yaml.parse(">-\n...\n") as YamlDocument
+    let dots = Yaml.parse(">-\n  ...\n") as YamlDocument
+    h.assert_eq[String]("", (empty.root as YamlScalar).text)
+    h.assert_eq[String]("...", (dots.root as YamlScalar).text)
+
+class \nodoc\ iso _ByteInput is UnitTest
+  fun name(): String => "yaml/byte-input"
+
+  fun apply(h: TestHelper) ? =>
+    let be16 = String.from_array([0xFE; 0xFF])
+    let le16 = String.from_array([0xFF; 0xFE])
+    let be32 = String.from_array([0; 0; 0xFE; 0xFF])
+    let le32 = String.from_array([0xFF; 0xFE; 0; 0])
+    for mark in [be16; le16; be32; le32; "\uFEFF"].values() do
+      let blank = Yaml.parse_all_bytes(mark.array()) as Array[YamlDocument] val
+      h.assert_eq[USize](0, blank.size())
+    end
+    for short in ["a\x00"; "\x00a"].values() do
+      let one = Yaml.parse_bytes(short.array()) as YamlDocument
+      h.assert_eq[String]("a", (one.root as YamlScalar).text)
+    end
+    let marked =
+      [ as String:
+        be16 + String.from_array([0x03; 0xA9])
+        le16 + String.from_array([0xA9; 0x03])
+        be32 + String.from_array([0; 0; 0x03; 0xA9])
+        le32 + String.from_array([0xA9; 0x03; 0; 0])
+      ]
+    for input in marked.values() do
+      let first = Yaml.parse_bytes(input.array()) as YamlDocument
+      h.assert_eq[String]("Ω", (first.root as YamlScalar).text)
+    end
+    let samples =
+      [
+        ("", "a😀")
+        ("\uFEFF", "a😀")
+        (be16, String.from_array([0; 0x61; 0xD8; 0x3D; 0xDE; 0]))
+        (le16, String.from_array([0x61; 0; 0x3D; 0xD8; 0; 0xDE]))
+        (be32, String.from_array([0; 0; 0; 0x61; 0; 0x01; 0xF6; 0]))
+        (le32, String.from_array([0x61; 0; 0; 0; 0; 0xF6; 0x01; 0]))
+      ]
+    for (mark, body) in samples.values() do
+      for s in [body; mark + body].values() do
+        let doc = Yaml.parse_bytes(s.array()) as YamlDocument
+        h.assert_eq[String]("a😀", (doc.root as YamlScalar).text)
+      end
+    end
+    let stream = "1\x00\n\x00-\x00-\x00-\x00 \x002\x00"
+    let docs = Yaml.parse_all_bytes(stream.array()) as Array[YamlDocument] val
+    h.assert_eq[USize](2, docs.size())
+    h.assert_eq[I64](2, (docs(1)?.root as YamlScalar).i64()?)
+    h.assert_true((Yaml.parse_bytes(stream.array()) as YamlError).line > 0)
+    h.assert_true((Yaml.parse(stream) as YamlError).line > 0)
+    let empty = Yaml.parse_all_bytes("".array()) as Array[YamlDocument] val
+    h.assert_eq[USize](0, empty.size())
+
+class \nodoc\ iso _MalformedBytes is UnitTest
+  fun name(): String => "yaml/malformed-bytes"
+
+  fun apply(h: TestHelper) ? =>
+    let invalid =
+      [
+        String.from_array([0xFF])
+        String.from_array([0xFF; 0xFE; 0x61])
+        String.from_array([0xFE; 0xFF; 0xD8; 0])
+        String.from_array([0xFF; 0xFE; 0; 0xDC])
+        String.from_array([0xFE; 0xFF; 0xD8; 0; 0; 0x61])
+        String.from_array([0; 0; 0xFE; 0xFF; 0; 0; 0])
+        String.from_array([0xFF; 0xFE; 0; 0; 0; 0; 0x11; 0])
+        String.from_array([0; 0; 0xFE; 0xFF; 0; 0; 0xD8; 0])
+      ]
+    for s in invalid.values() do
+      h.assert_true((Yaml.parse_all_bytes(s.array()) as YamlError).line > 0)
+    end
+    for (prefix, line) in [("", USize(1)); ("\r\x00\n\x00", USize(2))].values()
+    do
+      let mark = String.from_array([0xFF; 0xFE])
+      let bytes: String = mark + prefix + String.from_array([0xE9; 0; 0; 0xD8])
+      let e = Yaml.parse_bytes(bytes.array()) as YamlError
+      h.assert_eq[USize](line, e.line)
+      h.assert_eq[USize](3, e.column)
+    end
+
+class \nodoc\ iso _Marks is UnitTest
+  fun name(): String => "yaml/document-marks"
+
+  fun apply(h: TestHelper) ? =>
+    for root in ["a"; "[a]"; "a: b"].values() do
+      let stream: String = root + "\n\uFEFF# next\n\n--- b"
+      let docs = Yaml.parse_all(stream) as Array[YamlDocument] val
+      h.assert_eq[USize](2, docs.size())
+      h.assert_eq[String]("b", (docs(1)?.root as YamlScalar).text)
+    end
+    for bad in ["a\x7F\n\uFEFF--- b"; " \uFEFFa"; "a\n\uFEFFb"].values() do
+      h.assert_true((Yaml.parse_all(bad) as YamlError).line > 0)
+    end
+    let syntax = Yaml.parse("\"a\n\uFEFF\\xZZ\"") as YamlError
+    h.assert_eq[USize](2, syntax.line)
+    h.assert_eq[USize](6, syntax.column)
+    let control = Yaml.parse("\"a\n\uFEFF\x01\"") as YamlError
+    h.assert_eq[USize](4, control.column)
+    let bytes: Array[U8] val = [34; 0; 97; 0; 10; 0; 255; 254; 0; 216]
+    let broken = Yaml.parse_bytes(bytes) as YamlError
+    h.assert_eq[USize](2, broken.line)
+    h.assert_eq[USize](4, broken.column)
+    let repeated = Yaml.parse("\uFEFF\uFEFFa\x01") as YamlError
+    h.assert_eq[USize](2, repeated.column)
+    for suffix in ["# next\n"; "...\n"].values() do
+      let one = Yaml.parse_all("a\n\uFEFF" + suffix) as Array[YamlDocument] val
+      h.assert_eq[USize](1, one.size())
+    end
+    let later = Yaml.parse_all("a\n\uFEFF--- \x01") as YamlError
+    h.assert_eq[USize](5, later.column)

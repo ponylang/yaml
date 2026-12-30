@@ -1,17 +1,25 @@
 use c = "collections"
 
+primitive _QuotedSource
+primitive _UnquotedSource
+
 primitive _Text
-  fun invalid(s: String, source: Bool = false): (USize | None) =>
+  fun invalid(s: String, mode: (_QuotedSource | _UnquotedSource | None) = None)
+    : (USize | None)
+  =>
     var i: USize = 0
     while i < s.size() do
       try
         (let u, let width) = s.utf32(i.isize())?
-        if ((u == 0xFFFD) and (width == 1)) or (u > 0x10FFFF) or
-          ((u >= 0xD800) and (u <= 0xDFFF))
+        if ((u == 0xFFFD) and (width == 1)) or not _Encoding.scalar(u)
         then
           return i
         end
-        if source and not printable(u) then return i end
+        if (mode isnt None) and ((u < 32) or (mode is _UnquotedSource)) and
+          ((u == 0xFEFF) or not printable(u))
+        then
+          return i
+        end
         i = i + width.usize()
       else
         return i
@@ -28,7 +36,8 @@ primitive _Text
     (b == '[') or (b == ']') or (b == '{') or (b == '}') or (b == ',')
 
   fun name(s: String): Bool =>
-    if (s.size() == 0) or (invalid(s, true) isnt None) then return false end
+    if s.size() == 0 then return false end
+    if invalid(s, _UnquotedSource) isnt None then return false end
     for b in s.values() do
       if (b <= 32) or flow(b) then return false end
     end

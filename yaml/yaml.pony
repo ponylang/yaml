@@ -1,9 +1,38 @@
 """
-Read a UTF-8 YAML stream with Yaml.parse_all or a single document with
-Yaml.parse. Match the result on YamlError before using it. Build immutable
-nodes directly to write a document. Yaml.emit and Yaml.emit_all validate the
-graph and write flow collections. Tags, anchors and scalar text survive a
-round trip. Comments and presentation styles do not.
+Read a UTF-8 document with `Yaml.parse`. Use `Yaml.parse_all` for streams.
+Each document has its own anchors. Use `doc.resolve(node)?` to follow one
+alias. Check for cycles when you traverse a graph.
+
+```pony
+use "yaml"
+
+actor Main
+  new create(env: Env) =>
+    match Yaml.parse("port: 8080")
+    | let doc: YamlDocument =>
+      try
+        let port = doc.lookup(doc.root as YamlMapping, "port")? as YamlScalar
+        env.out.print(port.i64()?.string())
+      else
+        env.err.print("Expected an integer port")
+      end
+    | let e: YamlError => env.err.print(e.string())
+    end
+```
+
+Use `YamlScalar("true")` for a string and `YamlScalar.plain("true")` for a
+Boolean. Build a `YamlDocument` from a root node. Write it with `Yaml.emit`
+for flow collections or `YamlBlock.emit` for block collections. Both writers
+preserve scalar text, tags, node order, anchors and aliases. They discard
+comments and presentation styles.
+
+The reader uses the YAML 1.2 Core schema. Custom tags retain their names.
+The reader does not call constructors for tags or merge mappings for `<<`.
+Duplicate keys and cycles through keys cause errors. Nesting and key
+traversal each have a limit of 100 levels. Validation allows one million
+node visits per document, including key comparisons. Integer keys can
+contain up to 4096 bytes. Float key normalization uses a signed 128-bit
+decimal exponent.
 """
 use c = "collections"
 
@@ -41,6 +70,23 @@ primitive Yaml
     Write an explicit start marker for each document.
     """
     recover val _Writer.emit(docs, true) end
+
+primitive YamlBlock
+  """
+  Write indented collections. Empty collections and complex keys use flow
+  syntax. Strings use double quotes, including strings with line breaks.
+  """
+  fun emit(doc: YamlDocument): (String | YamlError) =>
+    """
+    Write one document with two spaces per level and a trailing line break.
+    """
+    recover val _Writer.emit([doc], false, true) end
+
+  fun emit_all(docs: Array[YamlDocument] val): (String | YamlError) =>
+    """
+    Write a start marker on its own line before each document.
+    """
+    recover val _Writer.emit(docs, true, true) end
 
 class val YamlError is Stringable
   """
@@ -82,7 +128,7 @@ class val YamlDocument
 
   new val create(root': YamlNode) =>
     """
-    Build a document. Yaml.emit reports any validation failure.
+    Build a document. Both writers report validation failures.
     """
     root = root'
     (_targets, _failure, _bad_node) = recover val _Graph.check(root') end

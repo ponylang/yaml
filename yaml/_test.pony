@@ -16,6 +16,9 @@ actor \nodoc\ Main is TestList
     test(_Limits)
     test(_Syntax)
     test(_Validation)
+    test(_BlockOutput)
+    test(_BlockStream)
+    test(_EscapedKeys)
 
 class \nodoc\ iso _Scalars is UnitTest
   fun name(): String => "yaml/core"
@@ -264,6 +267,9 @@ class \nodoc\ iso _Validation is UnitTest
     let deep: String = "[".repeat_str(100) + "0" + "]".repeat_str(100)
     let doc = Yaml.parse(deep) as YamlDocument
     h.assert_eq[String](deep + "\n", Yaml.emit(doc) as String)
+    let block = YamlBlock.emit(doc) as String
+    let copy = Yaml.parse(block) as YamlDocument
+    h.assert_eq[String](deep + "\n", Yaml.emit(copy) as String)
     let cycle = Yaml.parse("&a {*a : x}") as YamlError
     h.assert_true(cycle.message.contains("100"))
     let k: String = "1".repeat_str(4096)
@@ -286,3 +292,69 @@ class \nodoc\ iso _Validation is UnitTest
     h.assert_true(YamlDocument(full).resolve(full)? is full)
     let over = YamlDocument(YamlSequence([full]))
     h.assert_error({()? => over.resolve(full)? })
+
+class \nodoc\ iso _BlockOutput is UnitTest
+  fun name(): String => "yaml/block-output"
+
+  fun apply(h: TestHelper) ? =>
+    let source = "a: [1, {b: 'true'}, [], {}]\n? [c, d]\n: 'line'\n"
+    let doc = Yaml.parse(source) as YamlDocument
+    let expected: String =
+      "\"a\":\n  - 1\n  -\n    \"b\": \"true\"\n  - []\n  - {}\n" +
+      "? [\"c\", \"d\"]\n: \"line\"\n"
+    h.assert_eq[String](expected, YamlBlock.emit(doc) as String)
+    let flow: String =
+      "{\"a\": [1, {\"b\": \"true\"}, [], {}], ? [\"c\", \"d\"] : \"line\"}\n"
+    h.assert_eq[String](flow, Yaml.emit(doc) as String)
+    let tags = Yaml.parse("[\"12\", 12, ! 12]") as YamlDocument
+    let output = YamlBlock.emit(tags) as String
+    h.assert_eq[String]("- \"12\"\n- 12\n- \"12\"\n", output)
+    let xs = ((Yaml.parse(output) as YamlDocument).root as YamlSequence).items
+    h.assert_eq[String](
+      "tag:yaml.org,2002:str",
+      (xs(0)? as YamlScalar).yaml_tag)
+    h.assert_eq[I64](12, (xs(1)? as YamlScalar).i64()?)
+    h.assert_eq[String](
+      "tag:yaml.org,2002:str",
+      (xs(2)? as YamlScalar).yaml_tag)
+
+class \nodoc\ iso _BlockStream is UnitTest
+  fun name(): String => "yaml/block-stream"
+
+  fun apply(h: TestHelper) ? =>
+    h.assert_eq[String]("", YamlBlock.emit_all([]) as String)
+    let root = YamlSequence([YamlAlias("x")], "!loop", "x")
+    let first = YamlDocument(YamlMapping([(YamlScalar("key"), root)]))
+    let second = YamlDocument(YamlScalar("a\nb"))
+    let output = YamlBlock.emit_all([first; second]) as String
+    let expected = "---\n\"key\": &x !<!loop>\n  - *x\n---\n\"a\\nb\"\n"
+    h.assert_eq[String](expected, output)
+    let docs = Yaml.parse_all(output) as Array[YamlDocument] val
+    h.assert_eq[USize](2, docs.size())
+    let doc = docs(0)?
+    let seq = doc.lookup(doc.root as YamlMapping, "key")? as YamlSequence
+    h.assert_eq[String]("!loop", seq.yaml_tag)
+    h.assert_true(doc.resolve(seq.items(0)?)? is seq)
+    let bad = YamlDocument(YamlAlias("x"))
+    let e = YamlBlock.emit_all([first; bad]) as YamlError
+    h.assert_eq[String]("Undefined alias", e.message)
+    h.assert_eq[String](e.message, (YamlBlock.emit(bad) as YamlError).message)
+
+class \nodoc\ iso _EscapedKeys is UnitTest
+  fun name(): String => "yaml/escaped-keys"
+
+  fun apply(h: TestHelper) ? =>
+    // Each NUL needs six characters in a quoted key. The quotes add two.
+    for n in [as USize: 170; 171].values() do
+      let key: String = "\x00".repeat_str(n)
+      let doc = YamlDocument(YamlMapping([(YamlScalar(key), YamlScalar("v"))]))
+      let flow = Yaml.emit(doc) as String
+      let block = YamlBlock.emit(doc) as String
+      h.assert_eq[Bool](n == 171, flow.at("{? "))
+      h.assert_eq[Bool](n == 171, block.at("? "))
+      for text in [flow; block].values() do
+        let copy = Yaml.parse(text) as YamlDocument
+        let value = copy.lookup(copy.root as YamlMapping, key)? as YamlScalar
+        h.assert_eq[String]("v", value.text)
+      end
+    end

@@ -15,6 +15,7 @@ concurrency:
 
 permissions:
   packages: read
+  contents: read
 
 jobs:
   vs-ponyc-nightly:
@@ -26,3 +27,12 @@ jobs:
       - uses: actions/checkout@v6.0.2
       - name: Test
         run: make test config=debug
+      - name: Check out the YAML Test Suite
+        uses: actions/checkout@v6.0.2
+        with:
+          repository: yaml/yaml-test-suite
+          ref: 6ad3d2c62885d82fc349026c136ef560838fdf3d
+          path: build/yaml-test-suite
+          persist-credentials: false
+      - name: Check both output styles against the YAML Test Suite
+        run: make corpus config=debug SUITE=build/yaml-test-suite

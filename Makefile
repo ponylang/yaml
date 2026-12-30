@@ -63,3 +63,9 @@ $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
 
 .PHONY: all clean lint realclean TAGS test
+
+.PHONY: corpus
+corpus: | $(BUILD_DIR)
+	test -d "$(SUITE)"
+	$(PONYC) -o $(BUILD_DIR) test/corpus
+	cd "$(SUITE)" && "$(abspath $(BUILD_DIR))/corpus" $$(find . -type f -name in.yaml)

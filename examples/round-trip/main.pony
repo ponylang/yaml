@@ -16,7 +16,7 @@ actor Main
             (YamlScalar("name"), name)
           ]
         let output = YamlMapping(pairs)
-        match \exhaustive\ Yaml.emit(YamlDocument(output))
+        match \exhaustive\ YamlBlock.emit(YamlDocument(output))
         | let text: String => env.out.write(text)
         | let e: YamlError => env.err.print(e.string())
         end

@@ -1,5 +1,6 @@
 """
 Read a UTF-8 document with `Yaml.parse`. Use `Yaml.parse_all` for streams.
+For byte arrays, use `Yaml.parse_bytes` or `Yaml.parse_all_bytes`.
 Each document has its own anchors. Use `doc.resolve(node)?` to follow one
 alias. Check for cycles when you traverse a graph.
 
@@ -59,6 +60,28 @@ primitive Yaml
     """
     _Reader(source).parse()
 
+  fun parse_bytes(source: Array[U8] val): (YamlDocument | YamlError) =>
+    """
+    Require one document. Detect UTF-8, UTF-16 or UTF-32 from a byte order
+    mark or an initial ASCII character. Use a mark for non-ASCII starts
+    in UTF-16 and UTF-32.
+    """
+    match \exhaustive\ _Encoding.decode(source)
+    | let s: String => parse(s)
+    | let e: YamlError => e
+    end
+
+  fun parse_all_bytes(source: Array[U8] val)
+    : (Array[YamlDocument] val | YamlError)
+  =>
+    """
+    Read a stream in one encoding. Use the same detection as `parse_bytes`.
+    """
+    match \exhaustive\ _Encoding.decode(source)
+    | let s: String => parse_all(s)
+    | let e: YamlError => e
+    end
+
   fun emit(doc: YamlDocument): (String | YamlError) =>
     """
     Write a single document with a trailing line break.
@@ -90,8 +113,9 @@ primitive YamlBlock
 
 class val YamlError is Stringable
   """
-  Input lines and byte columns start at one. Output errors have zero for
-  both fields. Messages omit source text.
+  Input lines and UTF-8 byte columns start at one. Columns count bytes
+  after decoding and exclude the document's byte order mark. Output errors
+  have zero for both fields. Messages omit source text.
   """
   let message: String
   let line: USize

@@ -1,0 +1,14 @@
+{
+  "deps": [],
+  "packages": [
+    "yaml"
+  ],
+  "info": {
+    "description": "Read and write YAML in pure Pony.",
+    "homepage": "https://github.com/ponylang/yaml",
+    "license": "BSD-2-Clause",
+    "documentation_url": "https://ponylang.github.io/yaml/",
+    "version": "0.0.0",
+    "name": "yaml"
+  }
+}
